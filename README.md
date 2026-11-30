@@ -18,7 +18,7 @@
 |---|---|
 | [`skills/requirements-elicitation-ru`](skills/requirements-elicitation-ru/) | Разбор встречи или постановки: факты, гипотезы, пробелы, вопросы к заказчику и к реализации, риски |
 | [`skills/analyst-handoff`](skills/analyst-handoff/) | Пакет на согласование заказчику (текст, схемы, экраны, сборка в DOCX и HTML) в итерационном или полном режиме и пакет передачи в разработку |
-| [`skills/mermaid-diagrams-ru`](skills/mermaid-diagrams-ru/) | Схемы процессов, интеграций и статусов в Mermaid с отрисовкой в PNG |
+| [`skills/mermaid-diagrams-ru`](skills/mermaid-diagrams-ru/) | Схемы процессов, объектов, интеграций и статусов в Mermaid с отрисовкой в PNG |
 | [`skills/analyst-workplace-setup`](skills/analyst-workplace-setup/) | Проверка и установка рабочего места по ступеням; манифест компонентов [`components.json`](skills/analyst-workplace-setup/components.json) |
 | [`global/AGENTS.md`](global/AGENTS.md) | Общие правила агента для всех проектов: кладутся в каталог настроек клиента |
 | [`tools/build_skills.py`](tools/build_skills.py) | Проверка навыков и сборка архивов `dist/<имя>.skill` |
