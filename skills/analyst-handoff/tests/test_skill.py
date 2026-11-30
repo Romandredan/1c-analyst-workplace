@@ -1,4 +1,4 @@
-"""Проверка навыка analyst-handoff: структура, тексты, скрипты и регрессия на примере.
+"""Проверка навыка analyst-handoff: структура, тексты, скрипты, изображения и регрессия на примере.
 
 Запуск из любой папки:
     python tests/test_skill.py
@@ -24,7 +24,8 @@ EXAMPLE = SKILL / "examples" / "vip"
 SCRIPTS = SKILL / "scripts"
 REFERENCES = ("customer-package.md", "dev-package.md", "review-checklist.md",
               "scripts/build_package.py", "scripts/check_package.py")
-REQUIRED = REFERENCES + ("SKILL.md", "README.md", "assets/package.css")
+REQUIRED = REFERENCES + ("SKILL.md", "README.md", "assets/package.css",
+                         "scripts/image_validation.py")
 failures: list[str] = []
 
 
@@ -134,6 +135,12 @@ def test_images() -> None:
          + chunk(b"IDAT", pixels) + ending, "нулевые размеры"),
         ("PNG без IDAT", "D1-process.png", signature + header + ending, "нет данных изображения"),
         ("PNG без IEND", "D1-process.png", valid[:-12], "нет завершающего блока"),
+        ("PNG с повторным IHDR", "D1-process.png", signature + header + header
+         + chunk(b"IDAT", pixels) + ending, "повторный заголовок IHDR"),
+        ("PNG без заголовка IHDR", "D1-process.png", signature
+         + chunk(b"IDAT", pixels) + header + ending, "нет корректного заголовка"),
+        ("PNG с данными в IEND", "D1-process.png", signature + header
+         + chunk(b"IDAT", pixels) + chunk(b"IEND", b"x"), "некорректный завершающий блок"),
         ("отсутствующая картинка", "D1-process.png", None, "нет файла картинки"),
         ("другой формат", "D1-process.svg", b'<svg xmlns="http://www.w3.org/2000/svg"/>', ""),
         ("внешняя ссылка", "https://example.invalid/D1-process.png", None, ""),
@@ -160,11 +167,13 @@ def test_images() -> None:
             if error:
                 check("заглушки D заполнены" not in result.stdout,
                       f"картинки: {name}, нет подтверждения заполненности")
+                check(reference in result.stdout,
+                      f"картинки: {name}, в ошибке назван файл")
                 for draft in (False, True):
                     options = ["--draft"] if draft else []
                     build = run([str(SCRIPTS / "build_package.py"), str(pkg), *options], SKILL)
                     check(build.returncode == 1 and error in build.stdout
-                          and not (pkg / "build").exists(),
+                          and reference in build.stdout and not (pkg / "build").exists(),
                           f"картинки: {name}, сборка {'черновика' if draft else 'пакета'} остановлена")
             elif reference.lower().endswith(".png") and not reference.startswith("https://"):
                 build = run([str(SCRIPTS / "build_package.py"), str(pkg)], SKILL)

@@ -53,13 +53,16 @@ def read_package(pkg_dir: Path) -> tuple[Path, str, str, str]:
 
 def check_images(pkg_dir: Path, text: str) -> list[str]:
     """Проверяет локальные картинки и заполненность заглушек D/S."""
-    images = IMAGE_RE.findall(text)
-    for path in dict.fromkeys(images):
+    problems = []
+    for path in dict.fromkeys(IMAGE_RE.findall(text)):
         if path.startswith(("http://", "https://", "data:")):
             continue
         error = local_image_error(pkg_dir / path)
         if error:
-            fail(f"{error}: {path}")
+            problems.append(f"{error}: {path}")
+    if problems:
+        fail("проблемы с картинками: " + "; ".join(problems))
+    images = IMAGE_RE.findall(text)
     unfilled = []
     for marker in dict.fromkeys(MARKER_RE.findall(text)):
         filled = any(Path(p).name.startswith((f"{marker}-", f"{marker}.")) for p in images)
