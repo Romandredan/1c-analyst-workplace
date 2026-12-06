@@ -9,6 +9,9 @@
 DOCX и HTML собираются через pandoc. Если pandoc не установлен, HTML собирается
 через markdown-it-py, а DOCX пропускается с кодом выхода 2 и подсказкой по установке.
 Картинки в HTML встраиваются в файл, поэтому HTML можно отправить одним вложением.
+
+Оформление берётся из проекта, если флаги не заданы: `style.css` и `template.docx`
+ищутся в папке пакета, затем в `deliverables/_templates/`.
 """
 
 from __future__ import annotations
@@ -119,13 +122,21 @@ def build_html_fallback(pkg_dir: Path, text: str, title: str, html: Path, css: P
     )
 
 
+def find_project_file(pkg_dir: Path, name: str) -> Path | None:
+    """Файл оформления проекта: в папке пакета, затем в deliverables/_templates/."""
+    for path in (pkg_dir / name, pkg_dir.parent.parent / "_templates" / name):
+        if path.is_file():
+            return path
+    return None
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Сборка пакета на согласование в DOCX и HTML")
     parser.add_argument("package_dir", type=Path)
-    parser.add_argument("--reference-doc", type=Path, help="Word-шаблон стилей для DOCX")
-    parser.add_argument("--css", type=Path, default=DEFAULT_CSS, help="Стиль HTML")
+    parser.add_argument("--reference-doc", type=Path, help="Word-шаблон стилей для DOCX (иначе template.docx из проекта)")
+    parser.add_argument("--css", type=Path, help="Стиль HTML (иначе style.css из проекта, затем стиль навыка)")
     parser.add_argument("--draft", action="store_true",
                         help="собрать черновик с незаполненными заглушками (имя файла с суффиксом -draft)")
     args = parser.parse_args()
@@ -137,6 +148,11 @@ def main() -> int:
         fail("не заполнены заглушки " + ", ".join(unfilled) + ". Заполните их, отметьте проход "
              "«не требуется» и уберите видимые подписи, либо соберите черновик с --draft")
 
+    css = args.css or find_project_file(pkg_dir, "style.css") or DEFAULT_CSS
+    reference = args.reference_doc or find_project_file(pkg_dir, "template.docx")
+    print(f"Стиль HTML: {css.resolve()}")
+    print("Шаблон DOCX: " + (str(reference.resolve()) if reference else "нет, стиль pandoc"))
+
     case = pkg_dir.parent.name if pkg_dir.name == "customer" else pkg_dir.name
     out_dir = pkg_dir / "build"
     out_dir.mkdir(exist_ok=True)
@@ -146,11 +162,11 @@ def main() -> int:
 
     pandoc = shutil.which("pandoc")
     if pandoc:
-        reference = args.reference_doc.resolve() if args.reference_doc else None
-        build_with_pandoc(pandoc, pkg_dir, src, title, docx, html, args.css.resolve(), reference)
+        build_with_pandoc(pandoc, pkg_dir, src, title, docx, html, css.resolve(),
+                          reference.resolve() if reference else None)
         built = [docx, html]
     else:
-        build_html_fallback(pkg_dir, text, title, html, args.css)
+        build_html_fallback(pkg_dir, text, title, html, css)
         built = [html]
 
     for path in built:

@@ -1,4 +1,4 @@
-"""Проверка навыка analyst-handoff: структура, тексты, скрипты, изображения и регрессия на примере.
+"""Проверка навыка analyst-handoff: структура, тексты, скрипты, изображения, свой шаблон и регрессия на примере.
 
 Запуск из любой папки:
     python tests/test_skill.py
@@ -24,7 +24,7 @@ EXAMPLE = SKILL / "examples" / "vip"
 SCRIPTS = SKILL / "scripts"
 REFERENCES = ("customer-package.md", "dev-package.md", "review-checklist.md",
               "scripts/build_package.py", "scripts/check_package.py")
-REQUIRED = REFERENCES + ("SKILL.md", "README.md", "assets/package.css",
+REQUIRED = REFERENCES + ("SKILL.md", "README.md", "assets/package.css", "assets/template-example.md",
                          "scripts/image_validation.py")
 failures: list[str] = []
 
@@ -110,6 +110,80 @@ def test_example() -> None:
               "сборка останавливается на незаполненной заглушке")
 
 
+def test_custom_template() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        project = Path(tmp) / "project"
+        pkg = project / "deliverables" / "demo" / "customer"
+        templates = project / "deliverables" / "_templates"
+        pkg.mkdir(parents=True)
+        templates.mkdir()
+        template = templates / "template.md"
+        manifest = pkg / "README.md"
+        package = pkg / "package.md"
+        body = ("# Демо\n\n**Версия:** 1\n\n## 0. Общая информация\nСтатус: черновик.\n\n"
+                "## 2. Решения\n**Р-1. Заявку проверяет оператор.** Статус: Предложено.\n\n"
+                "## 3. Вопросы\nОткрытых вопросов нет.\n\n"
+                "## 4. Интеграции\nОбмен с Документ.ЗаказПокупателя.\n\n"
+                "## 5. Риски\nОткрытых рисков нет.\n")
+
+        def run_check(tpl: str, text: str, manifest_line: str = "**Шаблон:** deliverables/_templates/template.md\n") \
+                -> subprocess.CompletedProcess:
+            template.write_text(tpl, encoding="utf-8")
+            manifest.write_text(manifest_line, encoding="utf-8")
+            package.write_text(text, encoding="utf-8")
+            return run([str(SCRIPTS / "check_package.py"), "customer", str(pkg)], SKILL)
+
+        head = ("# Шаблон\n\n**Язык заказчика:** 0, 3\n**Техническое приложение:** 4\n\n"
+                "| Роль | Раздел |\n|---|---|\n| решения | 2 |\n| риски | 5 |\n| вопросы | 3 |\n\n")
+        good = run_check(head + "## 0. Общая информация\n\n## 2. Решения\n\n## 3. Вопросы\n\n## 4. Интеграции\n\n## 5. Риски\n",
+                         body)
+        check(good.returncode == 0 and "ошибок 0" in good.stdout
+              and "все разделы шаблона template.md на месте" in good.stdout,
+              "шаблон: пакет по своему шаблону проходит проверку")
+        check("имена метаданных" not in good.stdout, "шаблон: техническое приложение не проверяется на язык заказчика")
+
+        without_risks = body.split("## 5. Риски")[0]
+        missing = run_check(head + "## 0. Общая информация\n\n## 2. Решения\n\n## 3. Вопросы\n\n## 4. Интеграции\n\n## 5. Риски\n",
+                            without_risks)
+        check(missing.returncode == 1 and "нет разделов шаблона" in missing.stdout and "[5]" in missing.stdout,
+              "шаблон: отсутствующий обязательный раздел назван ошибкой")
+
+        unknown = run_check(head.replace("| риски |", "| оценки |")
+                            + "## 0. Общая информация\n\n## 2. Решения\n\n## 3. Вопросы\n\n## 4. Интеграции\n\n## 5. Риски\n", body)
+        check(unknown.returncode == 1 and unknown.stdout.count("ОШИБКА") == 1 and "неизвестная роль" in unknown.stdout, "шаблон: неизвестная роль - ошибка")
+
+        broken = body.replace(" Статус: Предложено.", "").replace(
+            "## 3. Вопросы\nОткрытых вопросов нет.", "## 3. Вопросы")
+        redirected = run_check(head + "## 0. Общая информация\n\n## 2. Решения\n\n## 3. Вопросы\n\n## 4. Интеграции\n\n## 5. Риски\n",
+                               broken)
+        check(redirected.returncode == 1 and "Р-1: нет статуса" in redirected.stdout
+              and "раздел 3 пуст" in redirected.stdout,
+              "шаблон: решения и вопросы проверяются в разделах из таблицы ролей")
+
+        absent = run_check(head, body, "**Шаблон:** deliverables/_templates/absent.md\n")
+        check(absent.returncode == 1 and "нет файла шаблона" in absent.stdout, "шаблон: отсутствующий файл шаблона - ошибка")
+
+        (templates / "style.css").write_text("body { color: #222; }\n.custom-marker { display: none; }\n", encoding="utf-8")
+        build = run([str(SCRIPTS / "build_package.py"), str(pkg)], SKILL)
+        html = pkg / "build" / "demo-v1.html"
+        expected = 0 if shutil.which("pandoc") else 2
+        check(build.returncode == expected and html.is_file() and "custom-marker" in html.read_text(encoding="utf-8"),
+              f"шаблон: style.css из проекта подхвачен без флага (код {expected})")
+        if shutil.which("pandoc"):
+            reference = templates / "template.docx"
+            default = subprocess.run(["pandoc", "--print-default-data-file", "reference.docx"], capture_output=True)
+            reference.write_bytes(default.stdout)
+            build = run([str(SCRIPTS / "build_package.py"), str(pkg)], SKILL)
+            check(build.returncode == 0 and f"Шаблон DOCX: {reference.resolve()}" in build.stdout
+                  and (pkg / "build" / "demo-v1.docx").is_file(),
+                  "шаблон: template.docx из проекта подхвачен без флага")
+        else:
+            print("SKIP шаблон: автоподхват template.docx (pandoc не установлен)")
+        forced = run([str(SCRIPTS / "build_package.py"), str(pkg), "--css", str(SKILL / "assets" / "package.css")], SKILL)
+        check(forced.returncode == expected and "package.css" in forced.stdout,
+              "шаблон: флаг --css важнее style.css из проекта")
+
+
 def test_images() -> None:
     def chunk(kind: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
@@ -184,7 +258,7 @@ def test_images() -> None:
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    for test in (test_structure, test_texts, test_scripts, test_example, test_images):
+    for test in (test_structure, test_texts, test_scripts, test_example, test_images, test_custom_template):
         test()
     print(f"\nИтог: ошибок {len(failures)}")
     return 1 if failures else 0

@@ -5,6 +5,9 @@
     python scripts/check_package.py dev <папка-пакета> --change <change-id>
         [--root <корень-проекта>] [--customer <папка-пакета-для-заказчика>]
 
+В манифесте пакета строка `**Шаблон:** <путь>` заменяет встроенный профиль своим
+шаблоном: обязательные разделы и разделы решений, рисков и вопросов берутся из него.
+
 Код выхода 0: ошибок нет (предупреждения возможны). Код 1: есть ошибки.
 Скрипт проверяет форму и связи. Смысл решений и полноту требований проверяет человек.
 """
@@ -27,6 +30,7 @@ METADATA_RE = re.compile(r"\b(Документ|Справочник|Регист
 IMAGE_RE = re.compile(r"!\[[^\]]*\]\(([^)\s]+)")
 MARKER_RE = re.compile(r"<!--\s*([DS]\d+)\b")
 DECISION_RE = re.compile(r"\*\*Р-(\d+)\.")
+TEMPLATE_RE = re.compile(r"\*\*Шаблон:\*\*\s*`?([^\s*`|]+)")
 TASK_RE = re.compile(r"^\s*-\s*\[[ xX]\]\s*(\d+(?:\.\d+)+)", re.MULTILINE)
 
 
@@ -96,6 +100,80 @@ def has_caption(text: str, marker: str) -> bool:
     return re.search(rf"<!--\s*{marker}\b[^>]*-->\s*\n\s*\*\[", text) is not None
 
 
+class Template:
+    """Структура пакета: обязательные разделы и разделы смысловых проверок.
+
+    Без своего шаблона обязательные разделы `None`: берётся встроенный профиль.
+    """
+
+    def __init__(self) -> None:
+        self.required: set[int] | None = None
+        self.decisions = [2]
+        self.risks = [7]
+        self.questions = [11]
+        self.customer_language: set[int] = CUSTOMER_LANGUAGE_SECTIONS
+
+
+def find_template(pkg: Path, value: str) -> Path | None:
+    """Путь из манифеста: от текущей папки, папки пакета, кейса, deliverables и корня проекта."""
+    bases = (Path.cwd(), pkg, pkg.parent, pkg.parent.parent, pkg.parent.parent.parent)
+    for base in bases:
+        if (base / value).is_file():
+            return base / value
+    return None
+
+
+def parse_template(text: str, report: Report, template: Template) -> None:
+    """Разбирает шаблон: разделы `## N.`, зоны языка, таблица «Роль | Раздел»."""
+    template.required = set(sections(text))
+    template.decisions, template.risks, template.questions = [], [], []
+    template.customer_language = set()
+    zones = {}
+    for name in ("Язык заказчика", "Техническое приложение"):
+        match = re.search(rf"\*\*{name}:\**\s*([^\n]*)", text)
+        zones[name] = {int(n) for n in re.findall(r"\d+", match.group(1))} if match else None
+    if zones["Язык заказчика"] is not None:
+        template.customer_language = zones["Язык заказчика"] - (zones["Техническое приложение"] or set())
+
+    targets = {"решения": template.decisions, "риски": template.risks, "вопросы": template.questions}
+    for block in re.split(r"\n\s*\n", text):
+        if not block.lstrip().startswith("|"):
+            continue
+        rows = table_rows(block)
+        role_col, section_col = column(rows, "роль"), column(rows, "раздел")
+        if role_col is None or section_col is None:
+            continue
+        for row in rows[1:]:
+            role = row[role_col].strip("`").lower() if role_col < len(row) else ""
+            numbers = [int(n) for n in re.findall(r"\d+", row[section_col] if section_col < len(row) else "")]
+            if role not in targets:
+                report.error(f"шаблон: неизвестная роль «{role}» (нужны {', '.join(targets)})")
+            elif not numbers or not set(numbers) <= template.required:
+                report.error(f"шаблон: роль «{role}» ведёт на разделы {numbers}, которых нет среди разделов шаблона")
+            else:
+                targets[role].extend(numbers)
+        break
+    else:
+        report.error("шаблон: нет таблицы ролей с колонками «Роль» и «Раздел»")
+
+
+def check_risks(body: str, number: int, report: Report) -> None:
+    risk_rows = table_rows(body)
+    plan_b = column(risk_rows, "вариант б")
+    owner = column(risk_rows, "владелец")
+    risk_status = column(risk_rows, "статус")
+    for row in risk_rows[1:]:
+        value = row[risk_status].strip("`").lower() if risk_status is not None and risk_status < len(row) else ""
+        if value and not value.startswith(RISK_STATUSES):
+            report.warn(f"раздел {number}: статус риска «{row[risk_status]}» не из словаря {', '.join(RISK_STATUSES)}")
+    if risk_rows and (plan_b is None or owner is None):
+        report.error(f"раздел {number}: в таблице рисков нет колонок «Владелец» и «Вариант Б»")
+    for row in risk_rows[1:]:
+        for idx, name in ((owner, "владельца"), (plan_b, "варианта Б")):
+            if idx is not None and (idx >= len(row) or not row[idx]):
+                report.error(f"раздел {number}: у риска «{row[0]}» нет {name}")
+
+
 def check_customer(pkg: Path, report: Report) -> dict[str, str]:
     """Возвращает статусы решений {'Р-1': 'Подтверждено', ...}."""
     package_md, manifest_md = pkg / "package.md", pkg / "README.md"
@@ -107,58 +185,63 @@ def check_customer(pkg: Path, report: Report) -> dict[str, str]:
     text = package_md.read_text(encoding="utf-8")
     manifest = manifest_md.read_text(encoding="utf-8")
 
-    profile_match = re.search(r"\*\*Профиль:\*\*\s*(краткий|полный)", manifest)
-    profile = profile_match.group(1) if profile_match else "краткий"
-    if not profile_match:
-        report.warn("в манифесте не указан профиль, проверяю как краткий")
+    template = Template()
+    template_match = TEMPLATE_RE.search(manifest)
+    if template_match:
+        path = find_template(pkg, template_match.group(1))
+        if path is None:
+            report.error(f"нет файла шаблона {template_match.group(1)}")
+        else:
+            parse_template(path.read_text(encoding="utf-8"), report, template)
+            if not template.required:
+                report.error(f"шаблон {path.name}: нет разделов вида «## N. Название»")
+
     found = sections(text)
-    missing = sorted(PROFILE_SECTIONS[profile] - found.keys())
-    if missing:
-        report.error(f"профиль «{profile}»: нет разделов {missing}")
+    if template.required is None:
+        profile_match = re.search(r"\*\*Профиль:\*\*\s*(краткий|полный)", manifest)
+        profile = profile_match.group(1) if profile_match else "краткий"
+        if not profile_match:
+            report.warn("в манифесте не указан профиль, проверяю как краткий")
+        missing = sorted(PROFILE_SECTIONS[profile] - found.keys())
+        structure = f"профиля «{profile}»"
     else:
-        report.passed(f"все разделы профиля «{profile}» на месте")
+        missing = sorted(template.required - found.keys())
+        structure = f"шаблона {path.name}"
+    if missing:
+        report.error(f"нет разделов {structure}: {missing}")
+    else:
+        report.passed(f"все разделы {structure} на месте")
 
     statuses: dict[str, str] = {}
-    decisions = found.get(2, "")
-    chunks = DECISION_RE.split(decisions)
-    for i in range(1, len(chunks) - 1, 2):
-        key, body = f"Р-{chunks[i]}", chunks[i + 1]
-        status = re.search(r"Статус:\**\s*(Подтверждено|Предложено)(\s*\([^)]+\))?", body)
-        if not status:
-            report.error(f"{key}: нет статуса «Предложено» или «Подтверждено»")
-            continue
-        statuses[key] = status.group(1)
-        if status.group(1) == "Подтверждено" and not status.group(2):
-            report.error(f"{key}: «Подтверждено» без источника в скобках (кто и когда подтвердил)")
+    for number in template.decisions:
+        chunks = DECISION_RE.split(found.get(number, ""))
+        for i in range(1, len(chunks) - 1, 2):
+            key, body = f"Р-{chunks[i]}", chunks[i + 1]
+            status = re.search(r"Статус:\**\s*(Подтверждено|Предложено)(\s*\([^)]+\))?", body)
+            if not status:
+                report.error(f"{key}: нет статуса «Предложено» или «Подтверждено»")
+                continue
+            statuses[key] = status.group(1)
+            if status.group(1) == "Подтверждено" and not status.group(2):
+                report.error(f"{key}: «Подтверждено» без источника в скобках (кто и когда подтвердил)")
     if statuses:
         report.passed(f"решений со статусом: {len(statuses)}")
     confirmed = [k for k, v in statuses.items() if v == "Подтверждено"]
     if confirmed:
         report.passed(f"подтверждены с указанием источника: {', '.join(confirmed)}")
 
-    risk_rows = table_rows(found.get(7, ""))
-    plan_b = column(risk_rows, "вариант б")
-    owner = column(risk_rows, "владелец")
-    risk_status = column(risk_rows, "статус")
-    for row in risk_rows[1:]:
-        value = row[risk_status].strip("`").lower() if risk_status is not None and risk_status < len(row) else ""
-        if value and not value.startswith(RISK_STATUSES):
-            report.warn(f"раздел 7: статус риска «{row[risk_status]}» не из словаря {', '.join(RISK_STATUSES)}")
-    if risk_rows and (plan_b is None or owner is None):
-        report.error("раздел 7: в таблице рисков нет колонок «Владелец» и «Вариант Б»")
-    for row in risk_rows[1:]:
-        for idx, name in ((owner, "владельца"), (plan_b, "варианта Б")):
-            if idx is not None and (idx >= len(row) or not row[idx]):
-                report.error(f"раздел 7: у риска «{row[0]}» нет {name}")
+    for number in template.risks:
+        check_risks(found.get(number, ""), number, report)
 
-    questions = found.get(11, "")
-    question_rows = table_rows(questions)[1:]
-    if "открытых вопросов нет" not in questions.lower() and not question_rows:
-        report.error("раздел 11 пуст: нужна таблица вопросов или строка «Открытых вопросов нет»")
-    elif len(question_rows) > 5:
-        report.warn(f"вопросов к заказчику {len(question_rows)}: стоит вернуться к извлечению требований до отправки")
+    for number in template.questions:
+        questions = found.get(number, "")
+        question_rows = table_rows(questions)[1:]
+        if "открытых вопросов нет" not in questions.lower() and not question_rows:
+            report.error(f"раздел {number} пуст: нужна таблица вопросов или строка «Открытых вопросов нет»")
+        elif len(question_rows) > 5:
+            report.warn(f"вопросов к заказчику {len(question_rows)}: стоит вернуться к извлечению требований до отправки")
 
-    for number in CUSTOMER_LANGUAGE_SECTIONS & found.keys():
+    for number in template.customer_language & found.keys():
         names = sorted(set(m.group(0) for m in METADATA_RE.finditer(found[number])))
         if names:
             report.warn(f"раздел {number} для заказчика содержит имена метаданных: {', '.join(names)}")
